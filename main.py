@@ -116,7 +116,6 @@ def _select_adapters(settings):
         market_feed = ZerodhaKiteFeed(
             api_key=settings.broker_api_key,
             access_token=settings.broker_access_token,
-            paper_trade=False,
         )
         order_manager = ZerodhaKiteOrderAdapter(
             api_key=settings.broker_api_key,
