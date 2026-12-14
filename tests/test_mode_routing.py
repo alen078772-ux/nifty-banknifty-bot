@@ -155,22 +155,24 @@ class TestSettingsLoading:
 
     def test_is_market_open(self):
         """Test market open check."""
+        from datetime import time
         settings = Settings()
 
-        assert settings.is_market_open(8, 0) is False  # Before market
-        assert settings.is_market_open(9, 15) is True  # At open
-        assert settings.is_market_open(12, 0) is True  # During market
-        assert settings.is_market_open(15, 30) is True  # At close
-        assert settings.is_market_open(16, 0) is False  # After close
+        assert settings.is_market_open(time(8, 0)) is False  # Before market
+        assert settings.is_market_open(time(9, 15)) is True  # At open
+        assert settings.is_market_open(time(12, 0)) is True  # During market
+        assert settings.is_market_open(time(15, 30)) is True  # At close
+        assert settings.is_market_open(time(16, 0)) is False  # After close
 
     def test_is_entry_allowed(self):
         """Test entry allowed check."""
+        from datetime import time
         settings = Settings()
 
-        assert settings.is_entry_allowed(10, 0) is True
-        assert settings.is_entry_allowed(15, 14) is True  # Before 15:15
-        assert settings.is_entry_allowed(15, 15) is False  # At 15:15 (cutoff)
-        assert settings.is_entry_allowed(16, 0) is False  # After cutoff
+        assert settings.is_entry_allowed(time(10, 0)) is True
+        assert settings.is_entry_allowed(time(15, 14)) is True  # Before 15:15
+        assert settings.is_entry_allowed(time(15, 15)) is False  # At 15:15 (cutoff)
+        assert settings.is_entry_allowed(time(16, 0)) is False  # After cutoff
 
 
 class TestSafetyChecks:
