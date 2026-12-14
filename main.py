@@ -378,11 +378,18 @@ async def main() -> int:
     # SAFETY CHECK: Validate live trading credentials
     if not _validate_live_trading_credentials(settings):
         logger.error("Starting in PAPER TRADING mode due to missing credentials")
-        settings = type('Settings', (), {
-            'paper_trade': True,
-            'live_trading_enabled': False,
-            'mode': 'PAPER'
-        })()
+        # Force paper mode for safety
+        settings = Settings(
+            paper_trade=True,
+            live_trading_enabled=False,
+            max_daily_loss=settings.max_daily_loss,
+            max_concurrent_positions=settings.max_concurrent_positions,
+            nifty_lot_size=settings.nifty_lot_size,
+            banknifty_lot_size=settings.banknifty_lot_size,
+            market_open=settings.market_open,
+            market_close=settings.market_close,
+            no_entry_after=settings.no_entry_after,
+        )
 
     # Initialize database
     db = init_database("trades.db")
