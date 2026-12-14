@@ -68,10 +68,12 @@ class OrderResult:
 class OrderManager:
     """Manages order placement, tracking, and cancellation."""
 
-    def __init__(self, paper_trade: bool = True):
+    def __init__(self, paper_trade: bool = True, max_retries: int = 3):
         self.paper_trade = paper_trade
+        self.max_retries = max_retries
         self._orders: dict[str, Order] = {}
         self._idempotency_index: dict[str, str] = {}  # key -> order_id
+        self._retry_count: int = 0
 
     def _generate_idempotency_key(
         self,
@@ -262,6 +264,54 @@ class OrderManager:
         self._orders[order_id] = order
         logger.info(f"Square-off order: {instrument} {side} {quantity}")
         return OrderResult(success=True, order=order)
+
+    async def place_order_with_retry(
+        self,
+        instrument: str,
+        side: str,
+        quantity: int,
+        price: float,
+        order_type: str = "LIMIT",
+        tif: str = "DAY",
+        timestamp: Optional[datetime] = None,
+    ) -> OrderResult:
+        """Place order with automatic retry on failure.
+
+        Uses idempotency keys to ensure no duplicate orders on retries.
+        """
+        last_result: Optional[OrderResult] = None
+
+        for attempt in range(self.max_retries):
+            try:
+                if last_result and not last_result.success:
+                    logger.warning(
+                        f"Retry {attempt + 1}/{self.max_retries} for {instrument}"
+                    )
+
+                result = await self.place_order(
+                    instrument=instrument,
+                    side=side,
+                    quantity=quantity,
+                    price=price,
+                    order_type=order_type,
+                    tif=tif,
+                    timestamp=timestamp,
+                )
+
+                if result.success:
+                    return result
+
+                last_result = result
+
+            except Exception as e:
+                logger.error(f"Error placing order (attempt {attempt + 1}): {e}")
+                last_result = OrderResult(
+                    success=False,
+                    order=None,
+                    error_message=str(e),
+                )
+
+        return last_result  # type: ignore
 
     def get_order(self, order_id: str) -> Optional[Order]:
         """Get order by ID."""

@@ -215,6 +215,24 @@ class BrokerRESTAdapter:
         logger.warning(f"BrokerREST not fully implemented for {instrument}")
         return pd.DataFrame()
 
+    async def get_ltp(self, instrument: str) -> float:
+        """Get Live Traded Price (LTP) for an instrument."""
+        if not self.api_key:
+            raise ValueError("API key required")
+        # Placeholder
+        logger.warning(f"get_ltp not fully implemented for {instrument}")
+        return 0.0
+
+    async def fetch_candles(
+        self, instrument: str, interval: str = "5min", count: int = 100
+    ) -> pd.DataFrame:
+        """Fetch candles for live market data."""
+        if not self.api_key:
+            raise ValueError("API key required")
+        # Placeholder
+        logger.warning(f"fetch_candles not fully implemented for {instrument}")
+        return pd.DataFrame()
+
     async def get_orders(self) -> list[dict]:
         """Fetch current orders."""
         # Placeholder
