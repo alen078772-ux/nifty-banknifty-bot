@@ -66,7 +66,7 @@ class DailyStats:
 
     @property
     def net_pnl(self) -> float:
-        return self.gross_profit - self.gross_loss
+        return self.gross_profit - abs(self.gross_loss)
 
     @property
     def daily_loss(self) -> float:

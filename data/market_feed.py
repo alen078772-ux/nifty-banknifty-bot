@@ -154,7 +154,7 @@ class ZerodhaKiteFeed(MarketFeedBase):
         api_secret: str = "",
         access_token: str = "",
         base_url: str = "https://api.kite.trade",
-        paper_trade: bool = True,
+        paper_trade: bool = False,
     ):
         self.api_key = api_key
         self.api_secret = api_secret

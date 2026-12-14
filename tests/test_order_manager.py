@@ -67,11 +67,14 @@ class TestOrderManager:
         # Should return existing order (idempotent)
         assert result2.success is True
 
-    def test_cancel_order(self, order_manager):
+    def test_cancel_order(self):
         """Test order cancellation."""
         import asyncio
 
-        result = asyncio.run(order_manager.place_order(
+        # Use non-paper mode so the order remains PLACED and cancellable
+        om = OrderManager(paper_trade=False)
+
+        result = asyncio.run(om.place_order(
             instrument="NIFTY",
             side="BUY",
             quantity=75,
@@ -79,7 +82,7 @@ class TestOrderManager:
         ))
 
         order_id = result.order.order_id
-        cancel_result = asyncio.run(order_manager.cancel_order(order_id))
+        cancel_result = asyncio.run(om.cancel_order(order_id))
 
         assert cancel_result.success is True
         assert cancel_result.order.status == OrderStatus.CANCELLED
@@ -102,6 +105,14 @@ class TestOrderManager:
     def test_square_off(self, order_manager):
         """Test square-off order."""
         import asyncio
+
+        # Place initial filled order to square off
+        asyncio.run(order_manager.place_order(
+            instrument="NIFTY",
+            side="BUY",
+            quantity=75,
+            price=15000.0,
+        ))
 
         result = asyncio.run(order_manager.square_off(
             instrument="NIFTY",

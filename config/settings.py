@@ -46,7 +46,7 @@ class Settings:
 
     def is_entry_allowed(self, current_time: time) -> bool:
         """Check if new entries are allowed at current time."""
-        return current_time <= self.no_entry_after
+        return current_time < self.no_entry_after
 
 
 def _get_bool(env_var: str, default: bool = False) -> bool:
@@ -58,7 +58,7 @@ def _get_bool(env_var: str, default: bool = False) -> bool:
     value = os.getenv(env_var, "").strip().lower()
     if value in ("true", "1", "yes"):
         return True
-    if value in ("false", "0", "no", ""):
+    if value in ("false", "0", "no"):
         return False
     return default
 

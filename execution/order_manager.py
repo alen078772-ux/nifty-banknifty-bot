@@ -376,7 +376,7 @@ class OrderManager:
         instrument: str,
         current_price: float,
         reason: str = "MANUAL",
-    ) -> Optional[Order]:
+    ) -> OrderResult:
         """Close an existing position (for SL/target exits).
 
         Args:
@@ -385,7 +385,7 @@ class OrderManager:
             reason: Why the position is being closed (SL, TARGET, END_OF_DAY)
 
         Returns:
-            The closing order if found, None otherwise
+            OrderResult containing the closing order if found, or error_message otherwise
         """
         # Find the filled entry order
         entry_order = None
@@ -396,7 +396,11 @@ class OrderManager:
 
         if entry_order is None:
             logger.warning(f"No filled position found for {instrument}")
-            return None
+            return OrderResult(
+                success=False,
+                order=None,
+                error_message=f"No filled position found for {instrument}",
+            )
 
         # Determine side for close
         side = "SELL"  # For options, we always close by selling
@@ -426,7 +430,7 @@ class OrderManager:
                        f"{order.filled_quantity} @ {order.filled_price}")
 
         self._orders[order_id] = order
-        return order
+        return OrderResult(success=True, order=order)
 
 
 class ZerodhaKiteOrderAdapter:

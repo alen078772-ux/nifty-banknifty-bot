@@ -55,11 +55,11 @@ class TestRiskGuard:
         assert risk_guard.check_daily_loss_limit() is True
         assert risk_guard.is_trading_halted is True
 
-    def test_can_open_position_max_positions(self, risk_guard):
+    def test_can_open_position_max_positions(self, risk_guard, sample_position):
         """Test position limit enforcement."""
         # Add max positions
         for i in range(3):
-            risk_guard.positions[f"NIFTY{i}"] = sample_position()
+            risk_guard.positions[f"NIFTY{i}"] = sample_position
 
         allowed, reason = risk_guard.can_open_position("NIFTY1", time(10, 0))
         assert allowed is False
@@ -83,7 +83,7 @@ class TestRiskGuard:
         """Test PnL calculation for position."""
         # Positive PnL
         sample_position.current_price = 15020.0
-        assert sample_position.unrealized_pnl == 75 * 10
+        assert sample_position.unrealized_pnl == 75 * 20
 
         # Negative PnL
         sample_position.current_price = 14990.0

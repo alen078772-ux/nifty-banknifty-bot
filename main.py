@@ -111,7 +111,7 @@ def _select_adapters(settings):
         logger.info("Starting in PAPER TRADING mode")
         market_feed = SimulatedFeed()
         order_manager = OrderManager(paper_trade=True)
-    elif settings.live_trading_enabled:
+    elif settings.live_trading_enabled and _validate_live_trading_credentials(settings):
         logger.info("Starting in LIVE TRADING mode")
         market_feed = ZerodhaKiteFeed(
             api_key=settings.broker_api_key,

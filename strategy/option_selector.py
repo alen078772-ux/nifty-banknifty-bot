@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from enum import Enum
 import logging
+import re
 from typing import Optional
 
 logger = logging.getLogger(__name__)
@@ -267,12 +268,22 @@ def parse_nse_symbol(symbol: str) -> Optional[OptionContract]:
         else:
             return None
 
-        # Extract expiry (YYMMDD = 8 chars) and strike
-        if len(rest) < 10:
+        # Extract expiry (YYMMM like 25JUL, YYMMMDD like 25DEC14, or numeric) and strike
+        match = re.match(r"^(\d{2}[A-Z]{3})(\d+)$", rest)
+        if match:
+            ym, tail = match.groups()
+            if len(tail) > 5:
+                expiry = ym + tail[:2]
+                strike_str = tail[2:]
+            else:
+                expiry = ym
+                strike_str = tail
+        elif len(rest) >= 10 and rest.isdigit():
+            expiry = rest[:8]
+            strike_str = rest[8:]
+        else:
             return None
 
-        expiry = rest[:8]
-        strike_str = rest[8:]
         strike = int(strike_str)
 
         lot_size = 75 if instrument == "NIFTY" else 35
