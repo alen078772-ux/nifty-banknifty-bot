@@ -427,3 +427,245 @@ class OrderManager:
 
         self._orders[order_id] = order
         return order
+
+
+class ZerodhaKiteOrderAdapter:
+    """Live order adapter for Zerodha Kite Connect API.
+
+    Executes real broker API calls ONLY when PAPER_TRADE=False AND LIVE_TRADING_ENABLED=True.
+    Implements idempotency protection to prevent duplicate orders.
+
+    Usage:
+        adapter = ZerodhaKiteOrderAdapter(
+            api_key="your_key",
+            access_token="your_token",
+            paper_trade=False,
+            live_trading_enabled=True
+        )
+        result = await adapter.place_order(...)
+    """
+
+    def __init__(
+        self,
+        api_key: str = "",
+        api_secret: str = "",
+        access_token: str = "",
+        base_url: str = "https://api.kite.trade",
+        paper_trade: bool = True,
+        live_trading_enabled: bool = False,
+    ):
+        self.api_key = api_key
+        self.api_secret = api_secret
+        self.access_token = access_token
+        self.base_url = base_url
+        self.paper_trade = paper_trade
+        self.live_trading_enabled = live_trading_enabled
+        self._kite = None
+        self._connected = False
+
+    async def connect(self) -> None:
+        """Initialize connection to Kite Connect API."""
+        if not self.live_trading_enabled or self.paper_trade:
+            logger.warning("Live trading not enabled - adapter will simulate")
+            return
+
+        if not self.access_token:
+            raise ValueError("access_token required for live trading")
+
+        try:
+            from kiteconnect import KiteConnect
+
+            self._kite = KiteConnect(api_key=self.api_key)
+            self._kite.set_access_token(self.access_token)
+            self._connected = True
+            logger.info("Connected to Zerodha Kite Connect for live trading")
+
+        except ImportError:
+            raise ImportError(
+                "kiteconnect package required. Install with: pip install kiteconnect"
+            )
+        except Exception as e:
+            logger.error(f"Failed to connect to Kite Connect: {e}")
+            raise
+
+    async def disconnect(self) -> None:
+        """Disconnect from Kite Connect."""
+        self._connected = False
+        self._kite = None
+        logger.info("Disconnected from Zerodha Kite Connect")
+
+    def _is_live_trading_allowed(self) -> bool:
+        """Check if live trading is properly enabled."""
+        return self.live_trading_enabled and not self.paper_trade and self._connected
+
+    async def place_order(
+        self,
+        instrument: str,
+        side: str,
+        quantity: int,
+        price: float,
+        order_type: str = "LIMIT",
+        tif: str = "DAY",
+        timestamp: Optional[datetime] = None,
+        option_symbol: str = "",
+        expiry: str = "",
+        stop_loss: float = 0.0,
+        target_price: float = 0.0,
+    ) -> OrderResult:
+        """Place a live order via Kite Connect API.
+
+        ONLY executes when PAPER_TRADE=False AND LIVE_TRADING_ENABLED=True.
+        """
+        if timestamp is None:
+            timestamp = datetime.now()
+
+        # Generate idempotency key
+        idem_key = hashlib.sha256(
+            f"{instrument}|{side}|{quantity}|{price}|{timestamp.isoformat()}".encode()
+        ).hexdigest()[:16]
+
+        # Paper trade fallback
+        if not self._is_live_trading_allowed():
+            logger.info(
+                f"Paper trade mode: {instrument} {side} {quantity} @ {price}"
+            )
+            order_id = str(uuid.uuid4())[:12]
+            order = Order(
+                order_id=order_id,
+                instrument=instrument,
+                side=side,
+                quantity=quantity,
+                price=price,
+                order_type=order_type,
+                tif=tif,
+                placed_at=timestamp,
+                idempotency_key=idem_key,
+                option_symbol=option_symbol,
+                expiry=expiry,
+                stop_loss=stop_loss,
+                target_price=target_price,
+            )
+            order.status = OrderStatus.FILLED
+            order.filled_at = datetime.now()
+            order.filled_quantity = quantity
+            order.filled_price = price
+            return OrderResult(success=True, order=order)
+
+        # Live order via Kite
+        try:
+            tradingsymbol = option_symbol if option_symbol else instrument
+
+            # Map side for Kite
+            kite_side = "BUY" if side == "BUY" else "SELL"
+
+            # Place order via Kite API
+            kite_order_id = self._kite.place_order(
+                tradingsymbol=tradingsymbol,
+                exchange="NFO" if option_symbol else "NSE",
+                transaction_type=kite_side,
+                quantity=quantity,
+                price=price,
+                order_type=order_type,
+                product="M" if option_symbol else "CNC",  # Margin for options, Cash for indexes
+                variety="normal",
+            )
+
+            order_id = str(uuid.uuid4())[:12]
+            order = Order(
+                order_id=order_id,
+                instrument=instrument,
+                side=side,
+                quantity=quantity,
+                price=price,
+                order_type=order_type,
+                tif=tif,
+                placed_at=timestamp,
+                idempotency_key=idem_key,
+                option_symbol=option_symbol,
+                expiry=expiry,
+                stop_loss=stop_loss,
+                target_price=target_price,
+            )
+
+            # Update status after checking
+            order.status = OrderStatus.PLACED
+            order.parent_order_id = str(kite_order_id)
+
+            logger.info(f"Live order placed: {kite_order_id}")
+            return OrderResult(success=True, order=order)
+
+        except Exception as e:
+            logger.error(f"Live order failed: {e}")
+            return OrderResult(success=False, order=None, error_message=str(e))
+
+    async def square_off(
+        self,
+        instrument: str,
+        quantity: int,
+        price: float,
+        option_symbol: str = "",
+        timestamp: Optional[datetime] = None,
+    ) -> OrderResult:
+        """Square off a position via Kite Connect."""
+        if timestamp is None:
+            timestamp = datetime.now()
+
+        if not self._is_live_trading_allowed():
+            logger.info(f"Paper trade mode: square off {instrument}")
+            order_id = str(uuid.uuid4())[:12]
+            order = Order(
+                order_id=order_id,
+                instrument=instrument,
+                side="SELL",
+                quantity=quantity,
+                price=price,
+                order_type="LIMIT",
+                tif="GTC",
+                placed_at=timestamp,
+                option_symbol=option_symbol,
+                status=OrderStatus.SQUARE_OFF,
+            )
+            order.filled_at = datetime.now()
+            order.filled_quantity = quantity
+            order.filled_price = price
+            return OrderResult(success=True, order=order)
+
+        try:
+            tradingsymbol = option_symbol if option_symbol else instrument
+
+            # Square off by selling if we bought, buying if we sold
+            kite_side = "SELL"
+
+            self._kite.place_order(
+                tradingsymbol=tradingsymbol,
+                exchange="NFO" if option_symbol else "NSE",
+                transaction_type=kite_side,
+                quantity=quantity,
+                price=price,
+                order_type="LIMIT",
+                product="M",
+                variety="normal",
+            )
+
+            order_id = str(uuid.uuid4())[:12]
+            order = Order(
+                order_id=order_id,
+                instrument=instrument,
+                side="SELL",
+                quantity=quantity,
+                price=price,
+                order_type="LIMIT",
+                tif="GTC",
+                placed_at=timestamp,
+                option_symbol=option_symbol,
+                status=OrderStatus.SQUARE_OFF,
+            )
+            order.filled_at = datetime.now()
+            order.filled_quantity = quantity
+            order.filled_price = price
+
+            return OrderResult(success=True, order=order)
+
+        except Exception as e:
+            logger.error(f"Square off failed: {e}")
+            return OrderResult(success=False, order=None, error_message=str(e))

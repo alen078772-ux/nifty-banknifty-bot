@@ -15,6 +15,7 @@ class Settings:
     # Broker API credentials
     broker_api_key: str = ""
     broker_api_secret: str = ""
+    broker_access_token: str = ""  # For Zerodha Kite: access token from login flow
     broker_base_url: str = ""
 
     # Trading mode
@@ -117,6 +118,7 @@ def load_settings() -> Settings:
     return Settings(
         broker_api_key=os.getenv("BROKER_API_KEY", ""),
         broker_api_secret=os.getenv("BROKER_API_SECRET", ""),
+        broker_access_token=os.getenv("BROKER_ACCESS_TOKEN", ""),
         broker_base_url=os.getenv("BROKER_BASE_URL", ""),
         paper_trade=_get_bool("PAPER_TRADE", default=True),
         live_trading_enabled=_get_bool("LIVE_TRADING_ENABLED", default=False),

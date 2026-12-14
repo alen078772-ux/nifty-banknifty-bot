@@ -135,6 +135,251 @@ class SimulatedFeed(MarketFeedBase):
         self._candles[instrument] = self._candles[instrument][-100:]
 
 
+class ZerodhaKiteFeed(MarketFeedBase):
+    """Live market feed adapter for Zerodha Kite Connect API.
+
+    Provides real-time LTP and historical candle data for NIFTY/BANKNIFTY
+    and option contracts.
+
+    Usage:
+        feed = ZerodhaKiteFeed(access_token="your_token")
+        await feed.connect()
+        df = feed.get_recent_candles("NIFTY")
+        ltp = feed.get_ltp("NIFTY")
+    """
+
+    def __init__(
+        self,
+        api_key: str = "",
+        api_secret: str = "",
+        access_token: str = "",
+        base_url: str = "https://api.kite.trade",
+    ):
+        self.api_key = api_key
+        self.api_secret = api_secret
+        self.access_token = access_token
+        self.base_url = base_url
+        self._connected = False
+        self._kite = None
+        self._instrument_tokens: dict[str, int] = {}
+
+    async def connect(self) -> None:
+        """Initialize connection to Kite Connect API."""
+        if not self.access_token:
+            raise ValueError("access_token required for live trading")
+
+        try:
+            # Import kiteconnect here to allow optional dependency
+            from kiteconnect import KiteConnect
+
+            self._kite = KiteConnect(api_key=self.api_key)
+            self._kite.set_access_token(self.access_token)
+            self._connected = True
+            logger.info("Connected to Zerodha Kite Connect API")
+
+            # Load instrument tokens for NIFTY/BANKNIFTY
+            await self._load_instrument_tokens()
+
+        except ImportError:
+            raise ImportError(
+                "kiteconnect package required. Install with: pip install kiteconnect"
+            )
+        except Exception as e:
+            logger.error(f"Failed to connect to Kite Connect: {e}")
+            raise
+
+    async def _load_instrument_tokens(self) -> None:
+        """Load instrument tokens from Kite's instrument master."""
+        if not self._connected:
+            return
+
+        try:
+            # Get NSE instrument tokens
+            instruments = self._kite.instruments("NSE")
+            for inst in instruments:
+                if inst["tradingsymbol"] in ("NIFTY", "BANKNIFTY"):
+                    self._instrument_tokens[inst["tradingsymbol"]] = inst["instrument_token"]
+            logger.info(f"Loaded instrument tokens: {self._instrument_tokens}")
+        except Exception as e:
+            logger.warning(f"Could not load instrument tokens: {e}")
+
+    async def disconnect(self) -> None:
+        """Disconnect from Kite Connect."""
+        self._connected = False
+        self._kite = None
+        logger.info("Disconnected from Zerodha Kite Connect")
+
+    def get_recent_candles(
+        self, instrument: str, lookback: int = 100, interval: str = "5minute"
+    ) -> pd.DataFrame:
+        """Fetch recent candles for an instrument via Kite Connect.
+
+        Args:
+            instrument: Trading symbol (NIFTY, BANKNIFTY, or option symbol)
+            lookback: Number of candles to fetch
+            interval: Candle interval (5minute, 15minute, etc.)
+
+        Returns:
+            DataFrame with OHLCV columns
+        """
+        if not self._connected:
+            raise RuntimeError("Not connected to Kite Connect")
+
+        if instrument not in self._instrument_tokens:
+            # Try direct option symbol lookup
+            token = self._get_instrument_token(instrument)
+            if token is None:
+                logger.warning(f"No token found for {instrument}")
+                return pd.DataFrame()
+
+        try:
+            token = self._get_instrument_token(instrument)
+            candles = self._kite.historical_data(
+                instrument_token=token,
+                from_date=datetime.now() - pd.Timedelta(days=7),
+                to_date=datetime.now(),
+                interval=interval,
+            )
+
+            df = pd.DataFrame(candles)
+            if not df.empty:
+                df["instrument"] = instrument
+                df["close"] = df["close"].astype(float)
+                df["open"] = df["open"].astype(float)
+                df["high"] = df["high"].astype(float)
+                df["low"] = df["low"].astype(float)
+                df["volume"] = df["volume"].astype(float)
+
+            return df.tail(lookback)
+
+        except Exception as e:
+            logger.error(f"Error fetching candles for {instrument}: {e}")
+            return pd.DataFrame()
+
+    def _get_instrument_token(self, symbol: str) -> Optional[int]:
+        """Get instrument token for a symbol (index or option)."""
+        if symbol in self._instrument_tokens:
+            return self._instrument_tokens[symbol]
+
+        if self._kite is None:
+            return None
+
+        try:
+            # For options, we need to find the symbol in the instrument master
+            exchange = "NSE" if "NIFTY" in symbol or "BANK" in symbol else "NFO"
+            instruments = self._kite.instruments(exchange)
+
+            for inst in instruments:
+                if inst["tradingsymbol"] == symbol:
+                    return inst["instrument_token"]
+
+        except Exception as e:
+            logger.warning(f"Error finding token for {symbol}: {e}")
+
+        return None
+
+    def get_ltp(self, instrument: str) -> float:
+        """Get Latest Traded Price (LTP) for an instrument.
+
+        Args:
+            instrument: Trading symbol (NIFTY, BANKNIFTY, or option symbol)
+
+        Returns:
+            Current LTP as float, or 0.0 if not available
+        """
+        if not self._connected:
+            raise RuntimeError("Not connected to Kite Connect")
+
+        try:
+            token = self._get_instrument_token(instrument)
+            if token is None:
+                logger.warning(f"No token for {instrument}")
+                return 0.0
+
+            ltp_data = self._kite.ltp(instrument)
+            if instrument in ltp_data:
+                return float(ltp_data[instrument]["last_price"])
+
+        except Exception as e:
+            logger.error(f"Error fetching LTP for {instrument}: {e}")
+
+        return 0.0
+
+    def get_option_ltp(self, symbol: str) -> float:
+        """Get LTP for a specific option contract.
+
+        Args:
+            symbol: Full option symbol (e.g., NIFTY25JUL25000CE)
+
+        Returns:
+            Current LTP as float
+        """
+        return self.get_ltp(symbol)
+
+    async def subscribe(self, instruments: list[str]) -> None:
+        """Subscribe to real-time market data streams."""
+        if not self._connected:
+            raise RuntimeError("Not connected to Kite Connect")
+
+        try:
+            tokens = []
+            for inst in instruments:
+                token = self._get_instrument_token(inst)
+                if token:
+                    tokens.append(token)
+
+            if tokens:
+                logger.info(f"Subscribing to tokens: {tokens}")
+                # In production, would use WebSocket for live streams
+                # For now, this is a placeholder for WebSocket setup
+
+        except Exception as e:
+            logger.error(f"Subscription error: {e}")
+
+    def get_option_chain(
+        self,
+        spot_price: float,
+        expiry: str,
+        instrument: str = "NIFTY",
+    ) -> dict:
+        """Get option chain data for a specific expiry.
+
+        Args:
+            spot_price: Current spot price
+            expiry: Expiry date in YYMMDD format
+            instrument: Base instrument (NIFTY or BANKNIFTY)
+
+        Returns:
+            Dict with CE and PE option data
+        """
+        if not self._connected:
+            raise RuntimeError("Not connected to Kite Connect")
+
+        try:
+            # Get all option instruments for this expiry
+            exchange = "NFO"
+            instruments = self._kite.instruments(exchange)
+
+            chain = {"CE": [], "PE": []}
+            for inst in instruments:
+                if inst["instrument_type"] in ("CE", "PE"):
+                    if expiry in inst["tradingsymbol"]:
+                        option_data = {
+                            "symbol": inst["tradingsymbol"],
+                            "strike": inst["strike"],
+                            "type": inst["instrument_type"],
+                            "lot_size": inst["lot_size"],
+                            "ltp": self.get_ltp(inst["tradingsymbol"]),
+                        }
+                        chain[inst["instrument_type"]].append(option_data)
+
+            return chain
+
+        except Exception as e:
+            logger.error(f"Error fetching option chain: {e}")
+            return {"CE": [], "PE": []}
+
+
 class BrokerWebSocketAdapter(MarketFeedBase):
     """Broker WebSocket adapter slot for live market data.
 
