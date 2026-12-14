@@ -47,11 +47,15 @@ class Database:
                 side TEXT NOT NULL,
                 quantity INTEGER NOT NULL,
                 entry_price REAL NOT NULL,
+                stop_loss REAL DEFAULT 0,
+                target_price REAL DEFAULT 0,
                 exit_price REAL,
                 entry_time TIMESTAMP,
                 exit_time TIMESTAMP,
                 pnl REAL DEFAULT 0,
                 status TEXT DEFAULT 'OPEN',
+                option_symbol TEXT,
+                expiry TEXT,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
@@ -87,10 +91,14 @@ class Database:
         side: str,
         quantity: int,
         entry_price: float,
+        stop_loss: float = 0.0,
+        target_price: float = 0.0,
         exit_price: Optional[float] = None,
         entry_time: Optional[datetime] = None,
         exit_time: Optional[datetime] = None,
         status: str = "PENDING",
+        option_symbol: str = "",
+        expiry: str = "",
     ) -> int:
         """Record a trade in the database."""
         if not self._conn:
@@ -100,14 +108,15 @@ class Database:
         cursor.execute("""
             INSERT OR REPLACE INTO trades (
                 order_id, instrument, side, quantity, entry_price,
-                exit_price, entry_time, exit_time, status
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                stop_loss, target_price, exit_price, entry_time,
+                exit_time, status, option_symbol, expiry
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """, (
             order_id, instrument, side, quantity, entry_price,
-            exit_price,
+            stop_loss, target_price, exit_price,
             entry_time.isoformat() if entry_time else None,
             exit_time.isoformat() if exit_time else None,
-            status,
+            status, option_symbol, expiry,
         ))
         self._conn.commit()
         return cursor.lastrowid
@@ -137,7 +146,8 @@ class Database:
         entry_price = row["entry_price"]
         quantity = row["quantity"]
 
-        # Calculate PnL
+        # Calculate PnL - for options, PnL is based on option's movement
+        # The entry_price is the price at which the option was bought
         if side == "BUY":
             pnl = (exit_price - entry_price) * quantity
         else:

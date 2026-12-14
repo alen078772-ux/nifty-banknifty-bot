@@ -39,6 +39,11 @@ class Order:
     filled_price: float = 0.0
     parent_order_id: Optional[str] = None
     idempotency_key: str = ""
+    # Option-specific fields
+    option_symbol: str = ""  # The option contract symbol
+    expiry: str = ""  # Expiry date in YYMMDD format
+    stop_loss: float = 0.0  # Stop-loss price
+    target_price: float = 0.0  # Target exit price
 
     def to_dict(self) -> dict:
         return {
@@ -54,6 +59,10 @@ class Order:
             "filled_quantity": self.filled_quantity,
             "filled_price": self.filled_price,
             "idempotency_key": self.idempotency_key,
+            "option_symbol": self.option_symbol,
+            "expiry": self.expiry,
+            "stop_loss": self.stop_loss,
+            "target_price": self.target_price,
         }
 
 
@@ -100,6 +109,10 @@ class OrderManager:
         order_type: str = "LIMIT",
         tif: str = "DAY",
         timestamp: Optional[datetime] = None,
+        option_symbol: str = "",
+        expiry: str = "",
+        stop_loss: float = 0.0,
+        target_price: float = 0.0,
     ) -> OrderResult:
         """Place a new order.
 
@@ -110,6 +123,10 @@ class OrderManager:
             price: Limit price
             order_type: "LIMIT" or "MARKET"
             tif: Time in force
+            option_symbol: Option contract symbol (for options trading)
+            expiry: Expiry date in YYMMDD format
+            stop_loss: Stop-loss price
+            target_price: Target exit price
 
         Returns:
             OrderResult with success status and order details
@@ -153,6 +170,10 @@ class OrderManager:
             tif=tif,
             placed_at=timestamp,
             idempotency_key=idem_key,
+            option_symbol=option_symbol,
+            expiry=expiry,
+            stop_loss=stop_loss,
+            target_price=target_price,
         )
 
         if self.paper_trade:
@@ -222,7 +243,7 @@ class OrderManager:
         return OrderResult(success=True, order=order)
 
     async def square_off(
-        self, instrument: str, quantity: int, price: float
+        self, instrument: str, quantity: int, price: float, option_symbol: str = ""
     ) -> OrderResult:
         """Place a square-off order for an existing position."""
         timestamp = datetime.now()
@@ -253,6 +274,10 @@ class OrderManager:
             order_type="LIMIT",
             tif="GTC",  # Good Till Cancelled for square-off
             placed_at=timestamp,
+            option_symbol=option_symbol if option_symbol else existing.option_symbol,
+            expiry=existing.expiry,
+            stop_loss=existing.stop_loss,
+            target_price=existing.target_price,
             status=OrderStatus.SQUARE_OFF if self.paper_trade else OrderStatus.PLACED,
         )
 
@@ -262,7 +287,7 @@ class OrderManager:
             order.filled_price = price
 
         self._orders[order_id] = order
-        logger.info(f"Square-off order: {instrument} {side} {quantity}")
+        logger.info(f"Square-off order: {instrument} {side} {quantity}, symbol: {order.option_symbol}")
         return OrderResult(success=True, order=order)
 
     async def place_order_with_retry(
@@ -345,3 +370,60 @@ class OrderManager:
                 setattr(order, key, value)
 
         return True
+
+    async def close_position(
+        self,
+        instrument: str,
+        current_price: float,
+        reason: str = "MANUAL",
+    ) -> Optional[Order]:
+        """Close an existing position (for SL/target exits).
+
+        Args:
+            instrument: The instrument to close
+            current_price: The price at which to close
+            reason: Why the position is being closed (SL, TARGET, END_OF_DAY)
+
+        Returns:
+            The closing order if found, None otherwise
+        """
+        # Find the filled entry order
+        entry_order = None
+        for ord_id, ord in self._orders.items():
+            if ord.instrument == instrument and ord.status == OrderStatus.FILLED and ord.side == "BUY":
+                entry_order = ord
+                break
+
+        if entry_order is None:
+            logger.warning(f"No filled position found for {instrument}")
+            return None
+
+        # Determine side for close
+        side = "SELL"  # For options, we always close by selling
+
+        order_id = self._generate_order_id()
+        order = Order(
+            order_id=order_id,
+            instrument=instrument,
+            side=side,
+            quantity=entry_order.quantity,
+            price=current_price,
+            order_type="LIMIT",
+            tif="GTC",
+            placed_at=datetime.now(),
+            option_symbol=entry_order.option_symbol,
+            expiry=entry_order.expiry,
+            stop_loss=entry_order.stop_loss,
+            target_price=entry_order.target_price,
+            status=OrderStatus.SQUARE_OFF if self.paper_trade else OrderStatus.PLACED,
+        )
+
+        if self.paper_trade:
+            order.filled_at = datetime.now()
+            order.filled_quantity = entry_order.quantity
+            order.filled_price = current_price
+            logger.info(f"Paper trade exit ({reason}): {instrument} {side} "
+                       f"{order.filled_quantity} @ {order.filled_price}")
+
+        self._orders[order_id] = order
+        return order

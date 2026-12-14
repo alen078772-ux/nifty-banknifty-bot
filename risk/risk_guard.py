@@ -15,17 +15,44 @@ class Position:
     side: str  # "BUY" or "SELL"
     quantity: int
     entry_price: float
-    current_price: float
-    timestamp: datetime
+    stop_loss: float = 0.0
+    target_price: float = 0.0
+    current_price: float = 0.0
+    timestamp: datetime = field(default_factory=datetime.now)
     order_id: str = ""
+    option_symbol: str = ""  # For option contracts
+    expiry: str = ""  # Expiry date in YYMMDD format
+    exit_price: float = 0.0  # Set when position is closed
 
     @property
     def unrealized_pnl(self) -> float:
         """Calculate unrealized P&L."""
+        if self.current_price == 0:
+            self.current_price = self.entry_price
         if self.side == "BUY":
             return (self.current_price - self.entry_price) * self.quantity
         else:
             return (self.entry_price - self.current_price) * self.quantity
+
+    @property
+    def should_exit_sl(self) -> bool:
+        """Check if position should be exited due to stop-loss hit."""
+        if self.stop_loss == 0 or self.target_price == 0:
+            return False
+        if self.side == "BUY":
+            return self.current_price <= self.stop_loss
+        else:
+            return self.current_price >= self.stop_loss
+
+    @property
+    def should_exit_target(self) -> bool:
+        """Check if position should be exited due to target hit."""
+        if self.stop_loss == 0 or self.target_price == 0:
+            return False
+        if self.side == "BUY":
+            return self.current_price >= self.target_price
+        else:
+            return self.current_price <= self.target_price
 
 
 @dataclass
@@ -142,6 +169,10 @@ class RiskGuard:
         quantity: int,
         entry_price: float,
         order_id: str,
+        stop_loss: float = 0.0,
+        target_price: float = 0.0,
+        option_symbol: str = "",
+        expiry: str = "",
     ) -> bool:
         """Update or create a position."""
         current_price = entry_price  # Will be updated by market feed
@@ -155,6 +186,17 @@ class RiskGuard:
             ) / (existing.quantity + quantity)
             existing.entry_price = avg_price
             existing.quantity += quantity
+            # Update SL/Target if new ones are tighter/better
+            if stop_loss > 0:
+                if side == "BUY":
+                    existing.stop_loss = max(existing.stop_loss, 0) if existing.stop_loss == 0 else max(existing.stop_loss, stop_loss)
+                else:
+                    existing.stop_loss = min(existing.stop_loss, stop_loss) if existing.stop_loss != 0 else stop_loss
+            if target_price > 0:
+                if side == "BUY":
+                    existing.target_price = max(existing.target_price, target_price)
+                else:
+                    existing.target_price = min(existing.target_price, target_price) if existing.target_price != 0 else target_price
         else:
             # Create new position
             self.positions[instrument] = Position(
@@ -162,16 +204,26 @@ class RiskGuard:
                 side=side,
                 quantity=quantity,
                 entry_price=entry_price,
+                stop_loss=stop_loss,
+                target_price=target_price,
                 current_price=entry_price,
                 timestamp=datetime.now(),
                 order_id=order_id,
+                option_symbol=option_symbol,
+                expiry=expiry,
             )
-            logger.info(f"Opened {side} position in {instrument}: {quantity} lots")
+            logger.info(f"Opened {side} position in {instrument}: {quantity} lots at {entry_price}")
 
         return True
 
-    def close_position(self, instrument: str, current_price: float) -> Optional[Position]:
-        """Close a position and return it for PnL calculation."""
+    def close_position(self, instrument: str, current_price: float, reason: str = "MANUAL") -> Optional[Position]:
+        """Close a position and return it for PnL calculation.
+
+        Args:
+            instrument: The instrument to close
+            current_price: The price at which to close
+            reason: Why the position is being closed (MANUAL, SL, TARGET, END_OF_DAY)
+        """
         if instrument not in self.positions:
             return None
 
@@ -183,7 +235,7 @@ class RiskGuard:
         del self.positions[instrument]
 
         # Update daily stats
-        if pnl > 0:
+        if pnl >= 0:
             self.daily_stats.gross_profit += pnl
             self.daily_stats.winning_trades += 1
         else:
@@ -192,9 +244,37 @@ class RiskGuard:
 
         self.daily_stats.total_trades += 1
 
-        logger.info(f"Closed position in {instrument}, PnL: {pnl:.2f}")
+        logger.info(f"Closed position in {instrument}, PnL: {pnl:.2f}, Reason: {reason}")
 
         return position
+
+    def check_exit_signals(self, instrument: str, current_price: float, current_time: time) -> tuple[str, bool]:
+        """Check if position should be exited due to SL, target, or end of day.
+
+        Returns:
+            Tuple of (exit_reason, should_exit)
+            exit_reason is one of: SL, TARGET, END_OF_DAY, NONE
+        """
+        if instrument not in self.positions:
+            return "NONE", False
+
+        position = self.positions[instrument]
+        position.current_price = current_price
+
+        # Check stop-loss first
+        if position.should_exit_sl:
+            return "SL", True
+
+        # Check target
+        if position.should_exit_target:
+            return "TARGET", True
+
+        # Check for end of day square-off (15:15 IST)
+        if current_time >= self.no_entry_after and current_time >= time(15, 10):
+            # 5 minutes before cutoff - start preparing for auto square-off
+            return "END_OF_DAY", False  # Return False for now, main loop will handle
+
+        return "NONE", False
 
     def force_square_off(self, current_price: float) -> list[Position]:
         """Square off all positions (end of day or margin call)."""
@@ -228,8 +308,13 @@ class RiskGuard:
                 "side": pos.side,
                 "quantity": pos.quantity,
                 "entry_price": pos.entry_price,
+                "stop_loss": pos.stop_loss,
+                "target_price": pos.target_price,
                 "current_price": pos.current_price,
                 "unrealized_pnl": pos_pnl,
+                "option_symbol": pos.option_symbol,
+                "expiry": pos.expiry,
+                "order_id": pos.order_id,
             }
 
         return {

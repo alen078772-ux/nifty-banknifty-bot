@@ -86,8 +86,30 @@ async def run_smoke_test():
         print(f"    Order failed: {result.error_message}")
     print("    ✓ Order manager working")
 
-    # 6. Test Database
-    print("\n[6] Testing SQLite Database...")
+    # 6. Test Option Selector
+    print("\n[6] Testing Option Selector...")
+    from strategy.option_selector import OptionSelector, OptionType
+    selector = OptionSelector(nifty_lot_size=75, banknifty_lot_size=35)
+
+    # Test ATM strike calculation
+    spot = 20235.7
+    atm_call_strike, atm_put_strike = selector.get_atm_strikes(spot, "NIFTY")
+    print(f"    ATM Call Strike: {atm_call_strike}, ATM Put Strike: {atm_put_strike}")
+
+    # Test option symbol formatting
+    symbol = selector.format_symbol("NIFTY", "25JUL25", 25000, OptionType.CE)
+    print(f"    Formatted symbol: {symbol}")
+
+    # Test selecting ATM options
+    contracts = selector.select_options(20200.0, "NIFTY", "25JUL25", "ATM")
+    print(f"    Selected {len(contracts)} ATM contracts")
+    for c in contracts:
+        print(f"      - {c.symbol} ({c.option_type.value})")
+
+    print("    ✓ Option selector working")
+
+    # 7. Test Database
+    print("\n[7] Testing SQLite Database...")
     from storage.db import Database
     import tempfile
     temp_db = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
@@ -116,51 +138,128 @@ async def run_smoke_test():
     os.unlink(db_path)
     print("    ✓ Database working")
 
-    # 7. Test End-to-End Flow
-    print("\n[7] Testing End-to-End Flow...")
+    # 8. Test End-to-End Flow with Option Selection
+    print("\n[8] Testing End-to-End Paper Trading Flow...")
     from data.market_feed import SimulatedFeed
     from strategy.signal_engine import SignalEngine
+    from strategy.option_selector import OptionSelector
+    from storage.db import init_database, close_database
+    import tempfile
+
+    # Create temp database
+    temp_db2 = tempfile.NamedTemporaryFile(suffix=".db", delete=False)
+    temp_db_path2 = temp_db2.name
+    temp_db2.close()
+
+    db2 = init_database(temp_db_path2)
 
     # Reset with fresh instances
     feed = SimulatedFeed()
     await feed.connect()
     engine = SignalEngine(nifty_lot_size=75, banknifty_lot_size=35)
+    selector = OptionSelector(nifty_lot_size=75, banknifty_lot_size=35)
     guard = RiskGuard(max_daily_loss=2000.0, max_concurrent_positions=3)
     om = OrderManager(paper_trade=True)
 
     # Get candles
     candles = feed.get_recent_candles("NIFTY", lookback=50)
+    last_close = candles["close"].iloc[-1]
 
     # Generate signal
     signal = engine.generate_signal(candles, "NIFTY")
     if signal:
+        print(f"    Signal generated: {signal.signal_type.value} @ {signal.entry_price}")
+
         # Check position opening
         allowed, reason = guard.can_open_position("NIFTY", time(10, 0))
         if allowed:
-            # Place paper order
-            result = await om.place_order(
-                instrument="NIFTY",
-                side=signal.signal_type.value,
-                quantity=signal.lot_size,
-                price=signal.entry_price,
-            )
-            if result.success:
-                guard.update_position(
+            # Select ATM option
+            expiry = "25JUL25"  # Example expiry
+            if signal.signal_type.value == "BUY":
+                contracts = selector.select_options(
+                    spot_price=last_close,
+                    instrument="NIFTY",
+                    expiry=expiry,
+                    preference="ATM_CALL",
+                )
+            else:
+                contracts = selector.select_options(
+                    spot_price=last_close,
+                    instrument="NIFTY",
+                    expiry=expiry,
+                    preference="ATM_PUT",
+                )
+
+            if contracts:
+                option_contract = contracts[0]
+                print(f"    Selected option: {option_contract.symbol}")
+
+                # Place paper order with option details
+                result = await om.place_order(
                     instrument="NIFTY",
                     side=signal.signal_type.value,
                     quantity=signal.lot_size,
-                    entry_price=signal.entry_price,
-                    order_id=result.order.order_id,
+                    price=signal.entry_price,
+                    option_symbol=option_contract.symbol,
+                    expiry=expiry,
+                    stop_loss=signal.stop_loss,
+                    target_price=signal.target,
                 )
-                print(f"    Paper trade executed: {signal.signal_type.value}")
+
+                if result.success:
+                    # Record in database
+                    db2.record_trade(
+                        order_id=result.order.order_id,
+                        instrument="NIFTY",
+                        side=signal.signal_type.value,
+                        quantity=signal.lot_size,
+                        entry_price=signal.entry_price,
+                        stop_loss=signal.stop_loss,
+                        target_price=signal.target,
+                        entry_time=datetime.now(),
+                        option_symbol=option_contract.symbol,
+                        expiry=expiry,
+                    )
+
+                    guard.update_position(
+                        instrument="NIFTY",
+                        side=signal.signal_type.value,
+                        quantity=signal.lot_size,
+                        entry_price=signal.entry_price,
+                        order_id=result.order.order_id,
+                        stop_loss=signal.stop_loss,
+                        target_price=signal.target,
+                        option_symbol=option_contract.symbol,
+                        expiry=expiry,
+                    )
+                    print(f"    ✓ Paper trade executed: {signal.signal_type.value}")
+                    print(f"      Option: {option_contract.symbol}, SL: {signal.stop_loss}, Target: {signal.target}")
+                else:
+                    print(f"    Trade failed: {result.error_message}")
             else:
-                print(f"    Trade failed: {result.error_message}")
+                print("    No option contracts found")
         else:
             print(f"    Position not opened: {reason}")
     else:
-        print("    No signal generated (data may need more time)")
+        print("    No signal generated (data may need more time for crossover)")
 
     await feed.disconnect()
+
+    # Test exit and PnL recording
+    print("\n    Testing exit and PnL recording...")
+    if "NIFTY" in guard.positions:
+        pos = guard.positions["NIFTY"]
+        exit_price = pos.current_price * 1.01  # Simulate small profit
+        db2.update_trade_exit(
+            order_id=pos.order_id,
+            exit_price=exit_price,
+            exit_time=datetime.now(),
+        )
+        print(f"    PnL recorded for trade {pos.order_id}")
+
+    close_database()
+    os.unlink(temp_db_path2)
+    print("    ✓ End-to-end flow working")
 
     print("\n" + "=" * 60)
     print("SMOKE TEST COMPLETE - All components working!")
