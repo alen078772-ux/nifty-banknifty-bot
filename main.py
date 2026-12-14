@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Main entry point for the NIFTY/BANKNIFTY trading bot."""
+"""Main entry point for the NIFTY/BANKNIFTY trading bot.
+
+Trading Modes:
+- PAPER_TRADE=True (default): Uses SimulatedFeed and paper mode order manager
+- PAPER_TRADE=False + LIVE_TRADING_ENABLED=True: Uses ZerodhaKiteFeed and live order adapter
+  (requires valid BROKER_API_KEY and BROKER_ACCESS_TOKEN)
+"""
 
 import asyncio
 import logging
@@ -9,11 +15,11 @@ from datetime import datetime, time
 from typing import Optional
 
 from config.settings import get_settings
-from data.market_feed import SimulatedFeed
+from data.market_feed import SimulatedFeed, ZerodhaKiteFeed
 from strategy.signal_engine import SignalEngine, SignalType
 from strategy.option_selector import OptionSelector, OptionType
 from risk.risk_guard import RiskGuard
-from execution.order_manager import OrderManager
+from execution.order_manager import OrderManager, ZerodhaKiteOrderAdapter
 from storage.db import init_database, close_database, get_db
 
 # Configure logging
@@ -51,6 +57,80 @@ def _log_startup_info(settings):
     logger.info("Market Hours: %s - %s IST", settings.market_open, settings.market_close)
     logger.info("No New Entries After: %s IST", settings.no_entry_after)
     logger.info("=" * 60)
+
+
+def _validate_live_trading_credentials(settings) -> bool:
+    """Validate that all required credentials are present for live trading.
+
+    Returns:
+        True if ready for live trading, False otherwise
+    """
+    if not settings.live_trading_enabled:
+        return True  # Paper mode doesn't need credentials
+
+    if settings.paper_trade:
+        logger.warning("LIVE_TRADING_ENABLED=True but PAPER_TRADE=True - will run in paper mode")
+        return True
+
+    # Check required live trading credentials
+    missing = []
+    if not settings.broker_api_key:
+        missing.append("BROKER_API_KEY")
+    if not settings.broker_access_token:
+        missing.append("BROKER_ACCESS_TOKEN")
+    # broker_api_secret is not always required (access token is obtained separately)
+
+    if missing:
+        logger.error("=" * 60)
+        logger.error("SAFETY CHECK FAILED: Missing credentials for live trading")
+        logger.error("=" * 60)
+        for field in missing:
+            logger.error("  - Set %s in your .env file", field)
+        logger.error("")
+        logger.error("To enable live trading:")
+        logger.error("  1. Generate access token using: python scripts/kite_login.py")
+        logger.error("  2. Set PAPER_TRADE=false in .env")
+        logger.error("  3. Set LIVE_TRADING_ENABLED=true in .env")
+        logger.error("")
+        logger.error("Or run in paper mode (default) for testing:")
+        logger.error("  Set PAPER_TRADE=true (default)")
+        logger.error("=" * 60)
+        return False
+
+    logger.info("Live trading credentials validated successfully")
+    return True
+
+
+def _select_adapters(settings):
+    """Select appropriate market feed and order adapter based on mode.
+
+    Returns:
+        Tuple of (market_feed, order_manager)
+    """
+    if settings.paper_trade:
+        logger.info("Starting in PAPER TRADING mode")
+        market_feed = SimulatedFeed()
+        order_manager = OrderManager(paper_trade=True)
+    elif settings.live_trading_enabled:
+        logger.info("Starting in LIVE TRADING mode")
+        market_feed = ZerodhaKiteFeed(
+            api_key=settings.broker_api_key,
+            access_token=settings.broker_access_token,
+            paper_trade=False,
+        )
+        order_manager = ZerodhaKiteOrderAdapter(
+            api_key=settings.broker_api_key,
+            access_token=settings.broker_access_token,
+            paper_trade=False,
+            live_trading_enabled=True,
+        )
+    else:
+        # Default to paper mode for safety
+        logger.warning("PAPER_TRADE=False but LIVE_TRADING_ENABLED=False - defaulting to paper mode")
+        market_feed = SimulatedFeed()
+        order_manager = OrderManager(paper_trade=True)
+
+    return market_feed, order_manager
 
 
 def _get_option_expiry() -> str:
@@ -295,11 +375,22 @@ async def main() -> int:
     # Log startup information
     _log_startup_info(settings)
 
+    # SAFETY CHECK: Validate live trading credentials
+    if not _validate_live_trading_credentials(settings):
+        logger.error("Starting in PAPER TRADING mode due to missing credentials")
+        settings = type('Settings', (), {
+            'paper_trade': True,
+            'live_trading_enabled': False,
+            'mode': 'PAPER'
+        })()
+
     # Initialize database
     db = init_database("trades.db")
 
-    # Initialize components
-    market_feed = SimulatedFeed()
+    # Select appropriate adapters based on mode
+    market_feed, order_manager = _select_adapters(settings)
+
+    # Initialize remaining components
     signal_engine = SignalEngine(
         nifty_lot_size=settings.nifty_lot_size,
         banknifty_lot_size=settings.banknifty_lot_size,
@@ -317,7 +408,6 @@ async def main() -> int:
         market_close=settings.market_close,
         no_entry_after=settings.no_entry_after,
     )
-    order_manager = OrderManager(paper_trade=settings.paper_trade)
 
     # Connect to market feed
     try:

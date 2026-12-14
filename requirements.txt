@@ -1,6 +1,15 @@
+# Core dependencies
 python-dotenv>=1.0.0
 pandas>=2.0.0
 numpy>=1.24.0
 websocket-client>=1.0.0
 requests>=2.31.0
 pytest>=7.0.0
+pytest-asyncio>=0.21.0
+pytest-mock>=3.10.0
+
+# Broker API integrations
+# Install kiteconnect for Zerodha Kite integration:
+#   pip install kiteconnect
+# Note: Must be installed separately due to licensing requirements
+kiteconnect>=4.0.0
